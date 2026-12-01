@@ -39,7 +39,11 @@ heavy 시간 예산 (10/20, 백엔드 회신: 챕터 호출 10초는 백엔드�
 범용 생성 (11/17, MSA CommentEngine 설계서 5.3절 — 박덕현 지침서)
   POST /v1/generate  {messages, max_tokens(1~512), temperature=0.4, top_p=0.9} → {text, finish_reason, elapsed_ms}
   프롬프트는 엔진이 만든다. 서버는 messages 를 그대로 generator.generate_text 에 넣고 검사·재시도·대체 문장을 하지 않는다.
-  잠금은 기존과 같음(서버당 1건, 차례가 올 때까지 기다림). 413 입력 길이 초과 / 503 생성기 사용 중 / 502 그 밖의 실패.
+  잠금은 서버당 1건. 413 입력 길이 초과 / 503 생성기 사용 중(+Retry-After: 2) / 502 그 밖의 실패.
+  LLM_GENERIC_LOCK_TIMEOUT (기본 1, 11/30 조각 6 후속): 잠금을 기다리는 최대 초. 이 안에 차례가 오지 않으면
+      생성하지 않고 503 → 엔진이 다른 서버로 간다. 예전처럼 무한히 기다리면, 운영 모놀리식이 생성 중일 때
+      엔진이 10초 뒤 끊고 떠난 요청이 줄 서 있다가 아무도 받지 않는 생성으로 GPU를 잡았다 (11/23 점검).
+      기존 입구(light·heavy)의 잠금 동작은 바꾸지 않는다.
 """
 import logging
 import os
@@ -394,17 +398,28 @@ def _generate(generate, req, messages, **kwargs):
         raise HTTPException(status_code=413, detail="LLM 입력 길이 초과") from e
 
 
+GENERIC_BUSY_RETRY_AFTER = "2"
+
+
+def _generic_lock_timeout() -> float:
+    """LLM_GENERIC_LOCK_TIMEOUT (초, 기본 1). 음수는 0(기다리지 않음)으로 본다."""
+    return max(0.0, float(os.getenv("LLM_GENERIC_LOCK_TIMEOUT", "1")))
+
+
 @app.post("/v1/generate")
 def generate(req: GenerateRequest):
     """범용 생성 입구 (MSA). 기존 입구·프롬프트·검사는 쓰지 않고 generate_text 만 연다."""
     t0 = time.monotonic()
     decoding = {"temperature": req.temperature, "top_p": req.top_p, "max_tokens": req.max_tokens}
     try:
-        r = generator.generate_text("generic", [m.model_dump() for m in req.messages], decoding)
+        r = generator.generate_text("generic", [m.model_dump() for m in req.messages], decoding,
+                                    lock_timeout=_generic_lock_timeout())
     except ContextOverflowError as e:
         raise HTTPException(status_code=413, detail="LLM 입력 길이 초과") from e
     except GeneratorBusyError as e:
-        raise HTTPException(status_code=503, detail="생성기 사용 중") from e
+        logger.info("generic 503 생성기 사용 중: %s", e)
+        raise HTTPException(status_code=503, detail="생성기 사용 중",
+                            headers={"Retry-After": GENERIC_BUSY_RETRY_AFTER}) from e
     except Exception as e:
         logger.exception("generic 생성 실패")
         raise HTTPException(status_code=502, detail="LLM 생성 실패") from e
