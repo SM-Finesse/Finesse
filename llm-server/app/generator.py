@@ -234,7 +234,9 @@ class LlamaGenerator:
         # 요청마다 다른 seed. 지정하지 않으면 서버를 켤 때마다 같은 순서의 출력이 나와서,
         # 같은 시점에 켠 11번·13번이 똑같은 출력을 낸다 (10/8 두 서버 로그의 gen 토큰 수가 순서대로 일치).
         # 그러면 백엔드가 다른 서버로 재요청해도 같은 실패를 받을 수 있다.
-        kwargs["seed"] = random.randrange(2**31)
+        # 단, 디코딩에 seed 가 이미 있으면(/v1/generate 의 측정용 seed, 12/16) 그 값을 그대로 쓴다.
+        if kwargs.get("seed") is None:
+            kwargs["seed"] = random.randrange(2**31)
         if self.repeat_penalty is not None:
             kwargs["repeat_penalty"] = self.repeat_penalty
         if text_only:

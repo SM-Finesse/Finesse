@@ -176,3 +176,6 @@ class GenerateRequest(_Strict):
     max_tokens: int = Field(ge=1, le=512)
     temperature: float = Field(default=0.4, ge=0, le=2)   # 기본값은 기존 라이트와 같음 (v1.2 7.2절)
     top_p: float = Field(default=0.9, gt=0, le=1)
+    # 측정용 생성 seed (MSA 논문, 12/16). 없으면 지금처럼 요청마다 무작위 → 운영 동작 그대로.
+    # 범위는 llama.cpp seed(32비트)에 들어가는 0 이상 2^31 미만 (11월 논문용 /v1/paper/generate 와 같음)
+    seed: int | None = Field(default=None, ge=0, lt=2**31, strict=True)   # "1"·true 같은 값은 바꾸지 않고 422

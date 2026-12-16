@@ -411,6 +411,8 @@ def generate(req: GenerateRequest):
     """범용 생성 입구 (MSA). 기존 입구·프롬프트·검사는 쓰지 않고 generate_text 만 연다."""
     t0 = time.monotonic()
     decoding = {"temperature": req.temperature, "top_p": req.top_p, "max_tokens": req.max_tokens}
+    if req.seed is not None:
+        decoding["seed"] = req.seed      # 측정용 고정 seed. 없으면 생성기가 요청마다 무작위로 고른다
     try:
         r = generator.generate_text("generic", [m.model_dump() for m in req.messages], decoding,
                                     lock_timeout=_generic_lock_timeout())

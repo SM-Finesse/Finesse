@@ -193,3 +193,80 @@ def test_기존_입구의_잠금_동작은_그대로(monkeypatch):
     assert seen                                            # 실제로 생성기를 불렀는지
     assert all(label != "generic" for label, _ in seen)
     assert all(lt != 0.0 for _, lt in seen)                # 환경변수 0 이 기존 입구에 새지 않음
+
+
+# ---- 측정용 seed (MSA 논문 12/16) ----
+
+def _spy(monkeypatch):
+    seen = {}
+
+    class Spy(MockGenerator):
+        def generate_text(self, label, messages, decoding, lock_timeout=None, stop_at=None):
+            seen.update(decoding)
+            return GenerationResult(text="ok", finish_reason="stop")
+
+    monkeypatch.setattr(main_module, "generator", Spy())
+    return seen
+
+
+def test_seed_를_주면_디코딩에_그대로_넘김(monkeypatch):
+    seen = _spy(monkeypatch)
+    r = client.post("/v1/generate", json={**BODY, "seed": 20261216})
+    assert r.status_code == 200
+    assert seen == {"temperature": 0.4, "top_p": 0.9, "max_tokens": 40, "seed": 20261216}
+
+
+def test_seed_가_없으면_디코딩에_넣지_않음(monkeypatch):
+    seen = _spy(monkeypatch)
+    client.post("/v1/generate", json=BODY)
+    assert "seed" not in seen                          # 생성기가 지금처럼 요청마다 무작위로 고름
+
+
+def test_seed_0_과_상한_바로_아래는_받음(monkeypatch):
+    for s in (0, 2**31 - 1):
+        seen = _spy(monkeypatch)
+        assert client.post("/v1/generate", json={**BODY, "seed": s}).status_code == 200
+        assert seen["seed"] == s
+
+
+@pytest.mark.parametrize("seed", [-1, 2**31, 1.5, "1", True])
+def test_seed_범위나_형식이_틀리면_422(seed):
+    assert client.post("/v1/generate", json={**BODY, "seed": seed}).status_code == 422
+
+
+def test_seed_가_있어도_응답_형식은_그대로():
+    j = client.post("/v1/generate", json={**BODY, "seed": 7}).json()
+    assert set(j) == {"text", "finish_reason", "elapsed_ms"}
+
+
+class _SeedRecordingLlama:
+    """llama 호출 kwargs 를 기록만 한다 (seed 가 그대로 들어가는지 보기)."""
+
+    def __init__(self):
+        self.kwargs = []
+
+    def create_chat_completion(self, messages, **kwargs):
+        self.kwargs.append(kwargs)
+        return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"completion_tokens": 1}}
+
+
+def _llama_gen():
+    g = _llama_with_real_lock()          # 위의 모델 없는 LlamaGenerator 그대로
+    g._llm = _SeedRecordingLlama()
+    return g
+
+
+def test_생성기는_주어진_seed_를_llama_에_그대로_씀():
+    g = _llama_gen()
+    g.generate_text("generic", BODY["messages"], {"temperature": 0.4, "top_p": 0.9, "max_tokens": 40, "seed": 123})
+    g.generate_text("generic", BODY["messages"], {"temperature": 0.4, "top_p": 0.9, "max_tokens": 40, "seed": 123})
+    assert [k["seed"] for k in g._llm.kwargs] == [123, 123]
+
+
+def test_생성기는_seed_가_없으면_지금처럼_무작위():
+    g = _llama_gen()
+    for _ in range(5):
+        g.generate_text("generic", BODY["messages"], {"temperature": 0.4, "top_p": 0.9, "max_tokens": 40})
+    seeds = [k["seed"] for k in g._llm.kwargs]
+    assert all(0 <= s < 2**31 for s in seeds) and len(set(seeds)) > 1
